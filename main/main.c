@@ -19,7 +19,9 @@
 #include "nvs.h"
 #include <stdlib.h>
 #include <ctype.h>
-#include "rs41_font.h"
+#include "nunito_bitmap.h"
+#define PW 1280
+#define PH 720
 #define W 640
 #define H 360
 #define RGB(r,g,b) ((uint16_t)((((r)&248)<<8)|(((g)&252)<<3)|((b)>>3)))
@@ -30,24 +32,42 @@
 #define GREEN RGB(80,220,150)
 #define MUTED RGB(120,145,160)
 static uint16_t *fb; static ppa_client_handle_t ppa; static int index_fb;
-static void rect(int x,int y,int w,int h,uint16_t c){for(int j=y;j<y+h&&j<H;j++)for(int i=x;i<x+w&&i<W;i++)if(i>=0&&j>=0)fb[j*W+i]=c;}
-static void text(int x,int y,uint16_t c,const char *s){for(;*s&&x+10<=W;s++,x+=10){unsigned ch=(unsigned char)*s;if(ch<32||ch>126)ch='?';const uint8_t *g=rsfont_alpha+(ch-32)*170;for(int j=0;j<17;j++)for(int i=0;i<10;i++)if(g[j*10+i]>100&&y+j<H&&y+j>=0&&x+i>=0)fb[(y+j)*W+x+i]=c;}}
+static void rect(int x,int y,int w,int h,uint16_t c){
+    int x0=x*2,y0=y*2,x1=(x+w)*2,y1=(y+h)*2;
+    if(x0<0)x0=0;
+    if(y0<0)y0=0;
+    if(x1>PW)x1=PW;
+    if(y1>PH)y1=PH;
+    for(int j=y0;j<y1;j++)for(int i=x0;i<x1;i++)fb[j*PW+i]=c;
+}
+static inline void blend(int x,int y,uint16_t c,unsigned a){
+    if(!a || (unsigned)x>=PW || (unsigned)y>=PH)return;
+    uint16_t *d=&fb[y*PW+x];
+    if(a==15){*d=c;return;}
+    unsigned b=15-a,v=*d;
+    unsigned r=(((c>>11)*a+(v>>11)*b+7)/15);
+    unsigned g=((((c>>5)&63)*a+((v>>5)&63)*b+7)/15);
+    unsigned bl=(((c&31)*a+(v&31)*b+7)/15);
+    *d=(uint16_t)((r<<11)|(g<<5)|bl);
+}
+static void glyph(int x,int y,int scale,uint16_t c,unsigned ch){
+    if(ch<32||ch>126)ch='?';
+    const uint8_t *g=nunito_alpha[ch-32];
+    for(int j=0;j<34;j++)for(int i=0;i<20;i++){
+        unsigned v=g[j*10+i/2],a=(i&1)?v&15:v>>4;
+        if(a)for(int dy=0;dy<scale;dy++)for(int dx=0;dx<scale;dx++)blend(x+i*scale+dx,y+j*scale+dy,c,a);
+    }
+}
+static void text(int x,int y,uint16_t c,const char *s){
+    for(;*s&&x+10<=W;s++,x+=10)glyph(x*2,y*2,1,c,(unsigned char)*s);
+}
 static void button(int x,int y,int w,const char *s,bool on){rect(x,y,w-2,22,on?BLUE:RGB(37,49,60));text(x+3,y+2,FG,s);}
-static void present(void){esp_err_t e=ppa_do_scale_rotate_mirror(ppa,&(ppa_srm_oper_config_t){.in={.buffer=fb,.pic_w=W,.pic_h=H,.block_w=W,.block_h=H,.srm_cm=PPA_SRM_COLOR_MODE_RGB565},.out={.buffer=bsp_tab5_display_get_frame_buffer(index_fb),.buffer_size=720*1280*2,.pic_w=720,.pic_h=1280,.srm_cm=PPA_SRM_COLOR_MODE_RGB565},.rotation_angle=PPA_SRM_ROTATION_ANGLE_90,.scale_x=2,.scale_y=2});if(e==ESP_OK){bsp_tab5_display_flush(index_fb);index_fb^=1;}}
+static void present(void){esp_err_t e=ppa_do_scale_rotate_mirror(ppa,&(ppa_srm_oper_config_t){.in={.buffer=fb,.pic_w=PW,.pic_h=PH,.block_w=PW,.block_h=PH,.srm_cm=PPA_SRM_COLOR_MODE_RGB565},.out={.buffer=bsp_tab5_display_get_frame_buffer(index_fb),.buffer_size=720*1280*2,.pic_w=720,.pic_h=1280,.srm_cm=PPA_SRM_COLOR_MODE_RGB565},.rotation_angle=PPA_SRM_ROTATION_ANGLE_90,.scale_x=1,.scale_y=1});if(e==ESP_OK){bsp_tab5_display_flush(index_fb);index_fb^=1;}}
 /* Startup animation, adapted from the M5-SDR splash for the 640x360 buffer. */
 static void splash_text(int x,int y,int scale,uint16_t color,const char *s)
 {
-    for (; *s; ++s, x += 10 * scale) {
-        unsigned ch = (unsigned char)*s;
-        if (ch < 32 || ch > 126) ch = '?';
-        const uint8_t *g = rsfont_alpha + (ch - 32) * 170;
-        for (int j = 0; j < 17; ++j) {
-            for (int i = 0; i < 10; ++i) {
-                if (g[j * 10 + i] > 100)
-                    rect(x + i * scale, y + j * scale, scale, scale, color);
-            }
-        }
-    }
+    for (; *s; ++s, x += 10 * scale)
+        glyph(x*2,y*2,scale,color,(unsigned char)*s);
 }
 static void startup_splash(const char *saved_call)
 {
@@ -130,6 +150,7 @@ int64_t last_touch = esp_timer_get_time();
 for(;;){esp_lcd_touch_point_data_t p[2];int n=bsp_tab5_touch_read(p,2);
 int64_t tick = esp_timer_get_time();
 if (n > 0) last_touch = tick;
+if (n > 0 && !prev) audio_touch_beep();
 if (screen_off) {
     if (n > 0) {
         bsp_tab5_display_set_brightness(80);
@@ -191,5 +212,5 @@ else {text(5,3,GREEN,menu==2?"WIFI SETUP":"CLUSTER SETUP");const char *names[]={
 present();vTaskDelay(pdMS_TO_TICKS(120));continue;}if(sound){char b[64];text(5,3,GREEN,"ALARM SOUND SETUP");snprintf(b,sizeof b,"VOLUME: %d%%",vol);text(5,40,FG,b);rect(0,65,640,22,MUTED);rect(0,65,vol*640/100,22,BLUE);snprintf(b,sizeof b,"DURATION: %d sec",dur);text(5,100,FG,b);rect(0,125,640,22,MUTED);rect(0,125,(dur-1)*640/59,22,BLUE);button(0,190,320,"TEST ALARM",false);button(320,190,320,"STOP ALARM",audio_alarm_active());button(0,280,640,"SAVE & BACK",true);present();vTaskDelay(pdMS_TO_TICKS(120));continue;}if(setup){text(5,3,GREEN,"ALERT SETUP - comma separated");button(480,0,160,"STOP ALARM",audio_alarm_active());button(0,60,200,"PREFIX WATCH",wp);button(200,60,200,"DX EXPEDITIONS",we);char st[48];watch_status(st,sizeof st);text(5,35,MUTED,st);size_t off=cursor>55?cursor-55:0; text(0,100,FG,edit+off);rect((cursor-off)*10,117,9,2,GOLD);for(int k=0;k<(int)strlen(keys);k++){char a[2]={keys[k],0};button((k%10)*64,120+(k/10)*30,64,a,false);}button(0,280,160,"BACKSPACE",false);button(160,280,160,"CLEAR",false);button(320,280,160,"SAVE",true);button(480,280,160,"CANCEL",false);button(0,308,160,"< CURSOR",false);button(160,308,160,"CURSOR >",false);button(320,308,320,"ALARM SOUND",false);present();vTaskDelay(pdMS_TO_TICKS(120));continue;}char heading[48];snprintf(heading,sizeof heading,"M5-DXCLUSTER  %s",cfg.callsign);text(5,3,GREEN,heading);char line[100],status[48];unsigned count,alerts;dx_status(status,sizeof status,&count,&alerts);time_t now=time(NULL);struct tm tm;gmtime_r(&now,&tm);if(wifi_net_time_ok())strftime(line,sizeof line,"%H:%M UTC",&tm);else strcpy(line,"--:-- UTC");text(525,3,MUTED,line);button(350,0,150,"SETUP",false);
 for(int i=0;i<14;i++){button((i%7)*91,28+(i/7)*24,91,bands[i],band==i);}
 for(int i=0;i<7;i++){button(i*91,76,91,modes[i],mode==i);}
-text(5,101,MUTED,"UTC   DX CALL      kHz       MODE  SPOTTER       COMMENT");int nr=dx_snapshot(rows,9,band,mode,skip,watch);for(int i=0;i<nr;i++){spot_t *s=&rows[i];int y=121+i*21;rect(0,y,W,20,i%2?RGB(22,33,43):RGB(17,27,36));uint16_t c=s->exp?RGB(80,190,255):s->watch?GOLD:FG;snprintf(line,sizeof line,"%-5.5s %-12.12s %9.1f %-5s %-12.12s %.15s",s->utc,s->call,s->khz,modes[s->mode],s->spotter,s->comment);text(5,y+1,c,line);}if(!nr)text(10,150,MUTED,"Waiting for matching DX spots...");button(0,318,140,"WATCH ONLY",watch);button(140,318,140,audio_alarm_active()?"STOP ALARM":alarm?"ALARM ON":"ALARM OFF",alarm);button(280,318,120,"PREV",false);button(400,318,120,"NEXT",false);button(520,318,120,"LIVE",skip==0);snprintf(line,sizeof line,"%.27s | Spots:%u Alerts:%u",status,count,alerts);text(4,342,wifi_net_connected()?GREEN:MUTED,line);present();vTaskDelay(pdMS_TO_TICKS(120));}}
-void app_main(void){ESP_ERROR_CHECK(bsp_tab5_init(&(bsp_tab5_config_t){.display.fb_num=2,.touch.interrupt=true,.wifi.enable=false,.bluetooth.enable=false}));ESP_ERROR_CHECK(nvs_flash_init());bsp_tab5_display_set_brightness(80);audio_init();fb=heap_caps_malloc(W*H*2,MALLOC_CAP_SPIRAM);configASSERT(fb);ESP_ERROR_CHECK(ppa_register_client(&(ppa_client_config_t){.oper_type=PPA_OPERATION_SRM},&ppa));watch_init();dx_start();configASSERT(xTaskCreate(ui,"dx_ui",8192,NULL,3,NULL)==pdPASS);wifi_net_init();}
+text(5,101,MUTED,"UTC");text(65,101,MUTED,"DX CALL");text(155,101,MUTED,"kHz");text(255,101,MUTED,"MODE");text(315,101,MUTED,"SPOTTER");text(405,101,MUTED,"COMMENT");int nr=dx_snapshot(rows,9,band,mode,skip,watch);for(int i=0;i<nr;i++){spot_t *s=&rows[i];int y=121+i*21;rect(0,y,W,20,i%2?RGB(22,33,43):RGB(17,27,36));uint16_t c=s->exp?RGB(80,190,255):s->watch?GOLD:FG;snprintf(line,sizeof line,"%.5s",s->utc);text(5,y+1,c,line);snprintf(line,sizeof line,"%.8s",s->call);text(65,y+1,c,line);snprintf(line,sizeof line,"%.1f",s->khz);text(155,y+1,c,line);text(255,y+1,c,modes[s->mode]);snprintf(line,sizeof line,"%.8s",s->spotter);text(315,y+1,c,line);text(405,y+1,c,s->comment);}if(!nr)text(10,150,MUTED,"Waiting for matching DX spots...");button(0,318,140,"WATCH ONLY",watch);button(140,318,140,audio_alarm_active()?"STOP ALARM":alarm?"ALARM ON":"ALARM OFF",alarm);button(280,318,120,"PREV",false);button(400,318,120,"NEXT",false);button(520,318,120,"LIVE",skip==0);snprintf(line,sizeof line,"%.27s | Spots:%u Alerts:%u",status,count,alerts);text(4,342,wifi_net_connected()?GREEN:MUTED,line);present();vTaskDelay(pdMS_TO_TICKS(120));}}
+void app_main(void){ESP_ERROR_CHECK(bsp_tab5_init(&(bsp_tab5_config_t){.display.fb_num=2,.touch.interrupt=true,.wifi.enable=false,.bluetooth.enable=false}));ESP_ERROR_CHECK(nvs_flash_init());bsp_tab5_display_set_brightness(80);audio_init();fb=heap_caps_aligned_alloc(64,PW*PH*2,MALLOC_CAP_SPIRAM);configASSERT(fb);ESP_ERROR_CHECK(ppa_register_client(&(ppa_client_config_t){.oper_type=PPA_OPERATION_SRM},&ppa));watch_init();dx_start();configASSERT(xTaskCreate(ui,"dx_ui",8192,NULL,3,NULL)==pdPASS);wifi_net_init();}

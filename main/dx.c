@@ -9,13 +9,28 @@
 const char *const bands[]={"ALL","160m","80m","60m","40m","30m","20m","17m","15m","12m","10m","6m","2m","70cm"};
 const char *const modes[]={"ALL","CW","SSB","FT8","FT4","RTTY","OTHER"};
 static const double limits[][2]={{0,0},{1800,2000},{3500,4000},{5250,5450},{7000,7300},{10100,10150},{14000,14350},{18068,18168},{21000,21450},{24890,24990},{28000,29700},{50000,54000},{144000,148000},{430000,440000}};
+/* Approximate Region 1 HF band plan; mixed/digital segments stay OTHER. */
+static int infer_mode(double f, int band){
+ static const double cw_end[]={0,1838,3570,0,7040,10130,14070,18095,21070,24915,28070};
+ static const double ssb_start[]={0,1843,3600,0,7060,0,14112,18111,21151,24931,28300};
+ static const double ft8[]={1840,3573,5357,7074,10136,14074,18100,21074,24915,28074,50313,50323,144174};
+ static const double ft4[]={3575,7047.5,10140,14080,18104,21140,24919,28180,50318,144170};
+ for(size_t i=0;i<sizeof ft8/sizeof *ft8;i++)if(f>=ft8[i]&&f<ft8[i]+3)return 3;
+ for(size_t i=0;i<sizeof ft4/sizeof *ft4;i++)if(f>=ft4[i]&&f<ft4[i]+3)return 4;
+ if(band>0&&band<=10){if(cw_end[band]&&f<cw_end[band])return 1;if(ssb_start[band]&&f>=ssb_start[band]&&(band!=10||f<29200))return 2;}
+ if(band==11&&f>=50100&&f<50130)return 1;
+ if(band==11&&f>=50130&&f<50300)return 2;
+ if(band==12&&f>=144025&&f<144100)return 1;
+ if(band==12&&f>=144150&&f<144400)return 2;
+ return 6;
+}
 bool dx_parse(const char *line, spot_t *s){
  memset(s,0,sizeof *s); int n=0; if(sscanf(line,"DX de %19[^:]: %lf %19s %n",s->spotter,&s->khz,s->call,&n)!=3 || !n || !isfinite(s->khz) || s->khz<=0) return false;
  for(int i=1;i<14;i++) if(s->khz>=limits[i][0]&&s->khz<=limits[i][1]) s->band=i;
  snprintf(s->comment,sizeof s->comment,"%.95s",line+n); char *p=s->comment; size_t len=strlen(p); while(len&&isspace((unsigned char)p[len-1]))p[--len]=0;
  for(size_t i=0;i+4<len;i++) if(isdigit((unsigned char)p[i])&&isdigit((unsigned char)p[i+1])&&isdigit((unsigned char)p[i+2])&&isdigit((unsigned char)p[i+3])&&p[i+4]=='Z'&&(i==0||isspace((unsigned char)p[i-1]))){snprintf(s->utc,sizeof s->utc,"%.4sZ",p+i);p[i]=0;break;}
  char upper[96]; snprintf(upper,sizeof upper,"%s",p); for(char *q=upper;*q;q++)*q=toupper((unsigned char)*q);
- s->mode=6; if(strstr(upper,"FT8"))s->mode=3;else if(strstr(upper,"FT4"))s->mode=4;else if(strstr(upper,"RTTY"))s->mode=5;else if(strstr(upper,"CW"))s->mode=1;else if(strstr(upper,"SSB")||strstr(upper,"USB")||strstr(upper,"LSB"))s->mode=2;
+ s->mode=6; if(strstr(upper,"FT8"))s->mode=3;else if(strstr(upper,"FT4"))s->mode=4;else if(strstr(upper,"RTTY"))s->mode=5;else if(strstr(upper,"CW"))s->mode=1;else if(strstr(upper,"SSB")||strstr(upper,"USB")||strstr(upper,"LSB"))s->mode=2;else if(strstr(upper,"FM")||strstr(upper,"AM ")||strstr(upper,"PSK")||strstr(upper,"DIGI")||strstr(upper,"JS8"))s->mode=6;else s->mode=infer_mode(s->khz,s->band);
  char list[]=DX_WATCH; char *save=NULL; for(char *t=strtok_r(list,",",&save);t;t=strtok_r(NULL,",",&save)){size_t k=strlen(t);if(k&&((t[k-1]=='*'&&!strncasecmp(t,s->call,k-1))||!strcasecmp(t,s->call)))s->watch=true;}
  return true;
 }

@@ -10,7 +10,7 @@
 static esp_codec_dev_handle_t codec;
 static SemaphoreHandle_t mu;
 static int volume=35, duration=5;
-static int64_t start, end;
+static int64_t start, end, beep_end;
 static bool ready;
 void audio_alarm_get(int *v,int *d){xSemaphoreTake(mu,portMAX_DELAY);*v=volume;*d=duration;xSemaphoreGive(mu);}
 void audio_alarm_config(int v,int d,bool save){
@@ -24,6 +24,12 @@ void audio_alarm_config(int v,int d,bool save){
 void audio_alarm_start(void){xSemaphoreTake(mu,portMAX_DELAY);int64_t now=esp_timer_get_time();if(ready&&now>=end){start=now;end=now+(int64_t)duration*1000000;}xSemaphoreGive(mu);}
 void audio_alarm_stop(void){xSemaphoreTake(mu,portMAX_DELAY);end=0;xSemaphoreGive(mu);}
 bool audio_alarm_active(void){xSemaphoreTake(mu,portMAX_DELAY);bool a=esp_timer_get_time()<end;xSemaphoreGive(mu);return a;}
+void audio_touch_beep(void) {
+    xSemaphoreTake(mu, portMAX_DELAY);
+    int64_t now = esp_timer_get_time();
+    if (ready && now >= end) beep_end = now + 40000;
+    xSemaphoreGive(mu);
+}
 static void output(void *arg)
 {
     (void)arg;
@@ -35,6 +41,8 @@ static void output(void *arg)
         int64_t now = esp_timer_get_time();
         bool active = now < end;
         bool tone = active && ((now - start) % 600000 < 300000);
+        bool beep = !active && now < beep_end;
+        if (active) beep_end = 0;
         int v = volume;
         xSemaphoreGive(mu);
 
@@ -42,10 +50,11 @@ static void output(void *arg)
             esp_codec_dev_set_out_vol(codec, v);
             oldvol = v;
         }
-        if (tone && v) {
+        if ((tone || beep) && v) {
             for (int i = 0; i < 480; i++) {
-                int16_t sample = (phase & 0x80000000u) ? 10000 : -10000;
-                phase += 161061274u;
+                int16_t amplitude = beep ? 3000 : 10000;
+                int16_t sample = (phase & 0x80000000u) ? amplitude : -amplitude;
+                phase += beep ? 214748365u : 161061274u;
                 buf[2*i] = sample;
                 buf[2*i+1] = sample;
             }
