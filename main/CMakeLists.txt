@@ -1,0 +1,1 @@
+idf_component_register(SRCS "main.c" "watch.c" "dx.c" "wifi_net.c" "station_settings.c" "audio.c" INCLUDE_DIRS "." REQUIRES esp_http_client mbedtls bsp esp_timer esp_driver_ppa esp_wifi esp_event esp_netif nvs_flash lwip)
