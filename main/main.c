@@ -138,6 +138,25 @@ static bool screen_delay_save(int v)
     nvs_close(h);
     return e == ESP_OK;
 }
+static int brightness_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 100;
+    if (nvs_open("ui", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "brightness", &v) != ESP_OK) v = 100;
+        nvs_close(h);
+    }
+    return v >= 5 && v <= 100 ? v : 100;
+}
+static bool brightness_save(int v)
+{
+    nvs_handle_t h;
+    if (nvs_open("ui", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_set_u8(h, "brightness", (uint8_t)v);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK;
+}
 static bool reset_settings(void){
  const char *names[]={"station","dxwatch","dxsound","ui"};
  for(int i=0;i<4;i++){nvs_handle_t h;if(nvs_open(names[i],NVS_READWRITE,&h)!=ESP_OK)return false;esp_err_t e=nvs_erase_all(h);if(e==ESP_OK)e=nvs_commit(h);nvs_close(h);if(e!=ESP_OK)return false;}return true;
@@ -145,6 +164,9 @@ static bool reset_settings(void){
 static bool valid_grid(char *g){size_t n=strlen(g);if(n!=4&&n!=6&&n!=8)return false;for(size_t i=0;i<n;i++)g[i]=toupper((unsigned char)g[i]);return g[0]>='A'&&g[0]<='R'&&g[1]>='A'&&g[1]<='R'&&isdigit((unsigned char)g[2])&&isdigit((unsigned char)g[3])&&(n<6||(g[4]>='A'&&g[4]<='X'&&g[5]>='A'&&g[5]<='X'))&&(n<8||(isdigit((unsigned char)g[6])&&isdigit((unsigned char)g[7])));}
 static void ui(void *arg){(void)arg;int band=0,mode=0,skip=0;bool watch=false,alarm=true,prev=false;static spot_t rows[9];int menu=0,field=0,page=0,exp_offset=0; bool showpass=false; station_settings_t cfg; station_settings_get(&cfg); char msg[64]=""; bool setup=false,sound=false,wp=true,we=true;int vol=35,dur=5;size_t cursor=0;char edit[256]="";startup_splash(cfg.callsign);
 int screen_delay = screen_delay_load();
+int brightness = brightness_load();
+int saved_brightness = brightness;
+bool brightness_drag = false;
 bool screen_off = false;
 int64_t last_touch = esp_timer_get_time();
 for(;;){esp_lcd_touch_point_data_t p[2];int n=bsp_tab5_touch_read(p,2);
@@ -153,7 +175,7 @@ if (n > 0) last_touch = tick;
 if (n > 0 && !prev) audio_touch_beep();
 if (screen_off) {
     if (n > 0) {
-        bsp_tab5_display_set_brightness(80);
+        bsp_tab5_display_set_brightness(brightness);
         screen_off = false;
         prev = true; /* consume wake touch until release */
     }
@@ -167,6 +189,24 @@ if (n <= 0 && screen_delay && tick-last_touch >= (int64_t)scr_seconds[screen_del
     vTaskDelay(pdMS_TO_TICKS(50));
     continue;
 }
+if(menu==7){
+    if(n>0){
+        int bx=(1280-p[0].y)/2, by=p[0].x/2;
+        if(!prev && by>=95 && by<145 && bx>=20 && bx<=620) brightness_drag=true;
+        if(brightness_drag){
+            if(bx<20)bx=20;
+            if(bx>620)bx=620;
+            int v=5+(bx-20)*95/600;
+            if(v!=brightness){brightness=v;bsp_tab5_display_set_brightness(v);}
+        }
+    }else if(brightness_drag){
+        brightness_drag=false;
+        if(brightness!=saved_brightness){
+            if(brightness_save(brightness)){saved_brightness=brightness;msg[0]=0;}
+            else snprintf(msg,sizeof msg,"Brightness save failed");
+        }
+    }
+}
 if(n>0&&!prev){int x=(1280-p[0].y)/2,y=p[0].x/2;if(x>=0&&x<W){if(menu==1){
 if(y>=45&&y<67){menu=2;field=0;page=0;msg[0]=0;station_settings_get(&cfg);}
 else if(y>=80&&y<102){menu=3;field=2;page=0;msg[0]=0;station_settings_get(&cfg);}
@@ -176,8 +216,9 @@ else if(y>=185&&y<207){menu=4;}
 else if(y>=220&&y<242){menu=5;exp_offset=0;}
 else if(y>=255&&y<277){menu=6;msg[0]=0;}
 else if(y>=290&&y<312){if(x<320)menu=0;else{int next=(screen_delay+1)%SCR_COUNT;if(screen_delay_save(next)){screen_delay=next;msg[0]=0;}else snprintf(msg,sizeof msg,"Screen setting save failed");}}
-else if(y>=325&&y<347){audio_alarm_stop();}
-}else if(menu==4){if(y>=310&&y<332)menu=1;}
+else if(y>=325&&y<347){if(x<320){menu=7;msg[0]=0;}else audio_alarm_stop();}
+}else if(menu==7){if(y>=280&&y<302){if(brightness==saved_brightness||brightness_save(brightness)){saved_brightness=brightness;menu=1;msg[0]=0;}else snprintf(msg,sizeof msg,"Brightness save failed");}}
+else if(menu==4){if(y>=310&&y<332)menu=1;}
 else if(menu==5){if(y>=310&&y<332){if(x<160){exp_offset=exp_offset>=24?exp_offset-24:0;}else if(x<320){char a[1][20];int total;time_t t;watch_snapshot(0,a,1,&total,&t);if(exp_offset+24<total)exp_offset+=24;}else if(x<480)watch_refresh();else menu=1;}}
 else if(menu==6){if(y>=250&&y<272){if(x<320){audio_alarm_stop();if(reset_settings())esp_restart();else snprintf(msg,sizeof msg,"Reset failed; retry");}else menu=1;}}
 else if(menu==2||menu==3){
@@ -204,7 +245,8 @@ else if(y>=280&&y<302){size_t len=strlen(edit);if(x<160&&cursor){memmove(edit+cu
 else if(y>=308&&y<330){if(x<160&&cursor)cursor--;else if(x>=160&&x<320&&cursor<strlen(edit))cursor++;else if(x>=320){audio_alarm_get(&vol,&dur);sound=true;}}
 }else if(y<25&&x>=350&&x<500){menu=1;}else if(y>=28&&y<50){band=x/91;if(band>6)band=6;skip=0;}else if(y>=52&&y<74){band=7+x/91;if(band>13)band=13;skip=0;}else if(y>=76&&y<98){mode=x/91;if(mode>6)mode=6;skip=0;}else if(y>=318&&y<340){if(x<140){watch=!watch;skip=0;}else if(x<280){if(audio_alarm_active())audio_alarm_stop();else{alarm=!alarm;dx_alarm(alarm);}}else if(x<400){skip=skip>=9?skip-9:0;}else if(x<520){if(dx_snapshot(rows,1,band,mode,skip+9,watch)>0)skip+=9;}else skip=0;}}}prev=n>0;
 rect(0,0,W,H,BG);if(menu){
-if(menu==1){text(5,3,GREEN,"SETUP");button(0,45,640,"WIFI SETUP",false);button(0,80,640,"CLUSTER SETUP",false);button(0,115,640,"ALERT SETUP",false);button(0,150,640,"ALARM SOUND",false);button(0,185,640,"DEVICE INFO",false);button(0,220,640,"DX EXPEDITION LIST",false);button(0,255,640,"FACTORY RESET",false);button(0,290,320,"BACK",true);char scr[40];snprintf(scr,sizeof scr,"SCREEN OFF: %s",scr_labels[screen_delay]);button(320,290,320,scr,screen_delay!=0);if(msg[0])text(5,5,GOLD,msg);button(0,325,640,"STOP ALARM",audio_alarm_active());}
+if(menu==1){text(5,3,GREEN,"SETUP");button(0,45,640,"WIFI SETUP",false);button(0,80,640,"CLUSTER SETUP",false);button(0,115,640,"ALERT SETUP",false);button(0,150,640,"ALARM SOUND",false);button(0,185,640,"DEVICE INFO",false);button(0,220,640,"DX EXPEDITION LIST",false);button(0,255,640,"FACTORY RESET",false);button(0,290,320,"BACK",true);char scr[40];snprintf(scr,sizeof scr,"SCREEN OFF: %s",scr_labels[screen_delay]);button(320,290,320,scr,screen_delay!=0);if(msg[0])text(5,5,GOLD,msg);button(0,325,320,"DISPLAY BRIGHTNESS",false);button(320,325,320,"STOP ALARM",audio_alarm_active());}
+else if(menu==7){char b[64];text(5,3,GREEN,"DISPLAY SETTINGS");snprintf(b,sizeof b,"BRIGHTNESS: %d%%",brightness);text(20,55,FG,b);rect(20,105,600,26,MUTED);rect(20,105,(brightness-5)*600/95,26,BLUE);int knob=20+(brightness-5)*600/95;rect(knob-4,100,8,36,FG);text(20,150,MUTED,"5%");text(580,150,MUTED,"100%");text(20,200,GOLD,msg);button(0,280,640,"SAVE & BACK",true);}
 else if(menu==4){char b[100];text(5,3,GREEN,"DEVICE INFO - V0.5");snprintf(b,sizeof b,"IP: %s",wifi_net_ip());text(5,40,FG,b);wifi_ap_record_t ap;if(wifi_net_connected()&&esp_wifi_sta_get_ap_info(&ap)==ESP_OK)snprintf(b,sizeof b,"WiFi RSSI: %d dBm",(int)ap.rssi);else snprintf(b,sizeof b,"WiFi RSSI: unavailable");text(5,65,FG,b);unsigned long sec=(unsigned long)(esp_timer_get_time()/1000000);snprintf(b,sizeof b,"Uptime: %lu h %lu min %lu sec",sec/3600,(sec/60)%60,sec%60);text(5,90,FG,b);snprintf(b,sizeof b,"Call: %s  Grid: %s",cfg.callsign,cfg.grid);text(5,115,FG,b);watch_status(b,sizeof b);text(5,140,FG,b);char a[1][20];int total;time_t t;watch_snapshot(0,a,1,&total,&t);if(t){struct tm tm;gmtime_r(&t,&tm);strftime(b,sizeof b,"NG3K updated: %Y-%m-%d %H:%M UTC",&tm);}else snprintf(b,sizeof b,"NG3K: no successful update yet");text(5,165,FG,b);button(0,310,640,"BACK",true);}
 else if(menu==5){char a[24][20],b[80];int total;time_t t;int n=watch_snapshot(exp_offset,a,24,&total,&t);if(exp_offset>=total&&exp_offset){exp_offset=0;n=watch_snapshot(0,a,24,&total,&t);}text(5,3,GREEN,"DX EXPEDITION LIST - NG3K");watch_status(b,sizeof b);text(5,27,MUTED,b);snprintf(b,sizeof b,"Showing %d-%d of %d",n?exp_offset+1:0,exp_offset+n,total);text(5,50,FG,b);for(int i=0;i<n;i++)text(5+(i/12)*320,76+(i%12)*18,FG,a[i]);button(0,310,160,"PREV",false);button(160,310,160,"NEXT",false);button(320,310,160,"UPDATE NOW",true);button(480,310,160,"BACK",false);}
 else if(menu==6){text(5,3,GOLD,"FACTORY RESET");text(5,70,FG,"Erase WiFi, cluster, alarm and screen settings?");text(5,100,FG,"Device will restart with net_cfg.h defaults.");text(5,150,GOLD,msg);button(0,250,320,"CONFIRM RESET",false);button(320,250,320,"CANCEL",true);}
@@ -213,4 +255,4 @@ present();vTaskDelay(pdMS_TO_TICKS(120));continue;}if(sound){char b[64];text(5,3
 for(int i=0;i<14;i++){button((i%7)*91,28+(i/7)*24,91,bands[i],band==i);}
 for(int i=0;i<7;i++){button(i*91,76,91,modes[i],mode==i);}
 text(5,101,MUTED,"UTC");text(65,101,MUTED,"DX CALL");text(155,101,MUTED,"kHz");text(255,101,MUTED,"MODE");text(315,101,MUTED,"SPOTTER");text(405,101,MUTED,"COMMENT");int nr=dx_snapshot(rows,9,band,mode,skip,watch);for(int i=0;i<nr;i++){spot_t *s=&rows[i];int y=121+i*21;rect(0,y,W,20,i%2?RGB(22,33,43):RGB(17,27,36));uint16_t c=s->exp?RGB(80,190,255):s->watch?GOLD:FG;snprintf(line,sizeof line,"%.5s",s->utc);text(5,y+1,c,line);snprintf(line,sizeof line,"%.8s",s->call);text(65,y+1,c,line);snprintf(line,sizeof line,"%.1f",s->khz);text(155,y+1,c,line);text(255,y+1,c,modes[s->mode]);snprintf(line,sizeof line,"%.8s",s->spotter);text(315,y+1,c,line);text(405,y+1,c,s->comment);}if(!nr)text(10,150,MUTED,"Waiting for matching DX spots...");button(0,318,140,"WATCH ONLY",watch);button(140,318,140,audio_alarm_active()?"STOP ALARM":alarm?"ALARM ON":"ALARM OFF",alarm);button(280,318,120,"PREV",false);button(400,318,120,"NEXT",false);button(520,318,120,"LIVE",skip==0);snprintf(line,sizeof line,"%.27s | Spots:%u Alerts:%u",status,count,alerts);text(4,342,wifi_net_connected()?GREEN:MUTED,line);present();vTaskDelay(pdMS_TO_TICKS(120));}}
-void app_main(void){ESP_ERROR_CHECK(bsp_tab5_init(&(bsp_tab5_config_t){.display.fb_num=2,.touch.interrupt=true,.wifi.enable=false,.bluetooth.enable=false}));ESP_ERROR_CHECK(nvs_flash_init());bsp_tab5_display_set_brightness(80);audio_init();fb=heap_caps_aligned_alloc(64,PW*PH*2,MALLOC_CAP_SPIRAM);configASSERT(fb);ESP_ERROR_CHECK(ppa_register_client(&(ppa_client_config_t){.oper_type=PPA_OPERATION_SRM},&ppa));watch_init();dx_start();configASSERT(xTaskCreate(ui,"dx_ui",8192,NULL,3,NULL)==pdPASS);wifi_net_init();}
+void app_main(void){ESP_ERROR_CHECK(bsp_tab5_init(&(bsp_tab5_config_t){.display.fb_num=2,.touch.interrupt=true,.wifi.enable=false,.bluetooth.enable=false}));ESP_ERROR_CHECK(nvs_flash_init());bsp_tab5_display_set_brightness(brightness_load());audio_init();fb=heap_caps_aligned_alloc(64,PW*PH*2,MALLOC_CAP_SPIRAM);configASSERT(fb);ESP_ERROR_CHECK(ppa_register_client(&(ppa_client_config_t){.oper_type=PPA_OPERATION_SRM},&ppa));watch_init();dx_start();configASSERT(xTaskCreate(ui,"dx_ui",8192,NULL,3,NULL)==pdPASS);wifi_net_init();}
