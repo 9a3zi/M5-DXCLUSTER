@@ -22,6 +22,7 @@ M5-CLUSTER receives DX spots over Wi-Fi from a Telnet DX Cluster server and disp
 - No SD card or external radio required.
 
 ## Hardware and software
+!!! NOW available  for android 6 and above
 
 - M5Stack Tab5 (ESP32-P4).
 - Wi-Fi network with Internet access.
