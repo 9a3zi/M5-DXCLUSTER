@@ -37,3 +37,5 @@ int bsp_tab5_touch_read(esp_lcd_touch_point_data_t *points, uint8_t max_points);
 void bsp_tab5_touch_wait_interrupt(void);
 // Return existing Tab5 I2C0 bus handle
 i2c_master_bus_handle_t bsp_tab5_get_i2c_bus(void);
+
+esp_err_t bsp_tab5_set_battery_charge(bool enable);

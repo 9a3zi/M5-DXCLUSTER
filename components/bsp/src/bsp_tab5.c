@@ -331,3 +331,9 @@ void bsp_tab5_touch_wait_interrupt(void) {
     if (gt911) gt911_touch_wait_interrupt(gt911);
     if (st7123_touch) st7123_touch_wait_interrupt(st7123_touch);
 }
+
+/* Use the existing expander handle, preserving all other output pins. */
+esp_err_t bsp_tab5_set_battery_charge(bool enable)
+{
+    return pi4io_set_output(pi4ioe2,7,enable);
+}

@@ -157,17 +157,10 @@ esp_err_t pi4io_set_output(pi4io_t pi4io, uint8_t pin, bool value) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (((pi4io->output & mask) != 0) == value) {
-        return ESP_OK;  // Already at desired state
-    }
-
-    if (value) {
-        pi4io->output |= mask;
-    } else {
-        pi4io->output &= ~mask;
-    }
-
-    return pi4io_write_reg(pi4io, PI4IO_REG_OUT_SET, pi4io->output);
+    uint8_t next = value ? (pi4io->output | mask) : (pi4io->output & ~mask);
+    esp_err_t err = pi4io_write_reg(pi4io, PI4IO_REG_OUT_SET, next);
+    if (err == ESP_OK) pi4io->output = next;
+    return err;
 }
 
 esp_err_t pi4io_get_input(pi4io_t pi4io, uint8_t pin, bool *value) {
